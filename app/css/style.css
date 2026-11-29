@@ -106,3 +106,15 @@ p { font-size: 32px; line-height: 1.4; margin: 18px 0 0; color: #c3cbd8; }
 
 #toast { position: absolute; left: 50%; top: 80px; z-index: 10; -webkit-transform: translateX(-50%); transform: translateX(-50%);
   padding: 14px 36px; background: rgba(27,20,112,0.95); border: 2px solid #6a3cc8; border-radius: 12px; font-size: 30px; color: #f2f3fb; white-space: nowrap; }
+
+/* ---- Tonspur-Auswahl im Player ---- */
+#osdAudio { margin-top: 10px; font-size: 28px; color: #c4c9ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#audioMenu { position: absolute; right: 80px; top: 100px; width: 640px; box-sizing: border-box; padding: 24px 20px 20px; z-index: 5;
+  background: #28369a; border-radius: 14px; box-shadow: 0 10px 40px rgba(0,0,0,.55); }
+#audioMenu .amTitle { padding: 0 18px 14px; font-size: 38px; color: #e8e83c; }
+#audioList { list-style: none; margin: 0; padding: 0; }
+#audioList li { height: 64px; line-height: 64px; padding: 0 18px 0 58px; position: relative; border-radius: 10px; font-size: 32px; color: #f2f3fb;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#audioList li.focus { background: #6a3cc8; color: #fff; }
+#audioList li.on:before { content: ""; position: absolute; left: 20px; top: 23px; width: 18px; height: 18px; border-radius: 50%; background: #e8e83c; }
+#audioMenu .amHint { padding: 16px 18px 0; font-size: 24px; color: #c4c9ee; }

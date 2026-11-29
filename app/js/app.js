@@ -595,6 +595,7 @@
   function showOsd(sticky) {
     $('osd').hidden = false;
     tickClock();
+    updateAudioLine();
     clearTimeout(osdTimer);
     if (!sticky && !video.paused) {
       osdTimer = setTimeout(function () { $('osd').hidden = true; }, 5000);
@@ -632,6 +633,141 @@
     }
   }
 
+  // ------------------------------------------------------------------ Tonspuren
+  // webOS ab 3.0 stellt die Tonspuren ueber video.audioTracks bereit (HTML5 AudioTrackList).
+
+  var LANG_NAMES = {
+    de: 'Deutsch', ger: 'Deutsch', deu: 'Deutsch', gsw: 'Schweizerdeutsch',
+    en: 'Englisch', eng: 'Englisch', fr: 'Französisch', fre: 'Französisch', fra: 'Französisch',
+    es: 'Spanisch', spa: 'Spanisch', it: 'Italienisch', ita: 'Italienisch',
+    nl: 'Niederländisch', dut: 'Niederländisch', nld: 'Niederländisch', pt: 'Portugiesisch', por: 'Portugiesisch',
+    pl: 'Polnisch', pol: 'Polnisch', ru: 'Russisch', rus: 'Russisch', tr: 'Türkisch', tur: 'Türkisch',
+    cs: 'Tschechisch', cze: 'Tschechisch', ces: 'Tschechisch', hu: 'Ungarisch', hun: 'Ungarisch',
+    el: 'Griechisch', gre: 'Griechisch', ell: 'Griechisch', sv: 'Schwedisch', swe: 'Schwedisch',
+    da: 'Dänisch', dan: 'Dänisch', no: 'Norwegisch', nor: 'Norwegisch', nb: 'Norwegisch', fi: 'Finnisch', fin: 'Finnisch',
+    hr: 'Kroatisch', hrv: 'Kroatisch', sr: 'Serbisch', srp: 'Serbisch', ro: 'Rumänisch', rum: 'Rumänisch', ron: 'Rumänisch',
+    ja: 'Japanisch', jpn: 'Japanisch', ko: 'Koreanisch', kor: 'Koreanisch', zh: 'Chinesisch', chi: 'Chinesisch', zho: 'Chinesisch',
+    ar: 'Arabisch', ara: 'Arabisch', hi: 'Hindi', hin: 'Hindi', qaa: 'Originalton', mis: 'Originalton', nar: 'Audiodeskription'
+  };
+  var PREF_KEY = 'smbstream.audioLang';
+  var audioMenu = null;         // { focus }: Auswahl offen
+  var audioPrefDone = false;
+
+  function tracks() {
+    var t = video.audioTracks;
+    return (t && typeof t.length === 'number') ? t : null;
+  }
+
+  function langCode(t) {
+    return String(t.language || '').toLowerCase().split(/[-_]/)[0];
+  }
+
+  function trackLabel(t, i) {
+    var code = langCode(t);
+    var lang = LANG_NAMES[code] || (code && code !== 'und' ? code.toUpperCase() : '');
+    var label = String(t.label || '');
+    var parts = [];
+    if (lang) parts.push(lang);
+    if (label && label.toLowerCase() !== lang.toLowerCase() && label.toLowerCase() !== code) parts.push(label);
+    return (parts.length ? parts.join(' – ') : 'Tonspur ' + (i + 1));
+  }
+
+  function currentTrack() {
+    var t = tracks();
+    if (!t) return -1;
+    for (var i = 0; i < t.length; i++) if (t[i].enabled) return i;
+    return -1;
+  }
+
+  // Erst die neue Spur einschalten, dann die anderen aus (sonst kurz gar kein Ton)
+  function selectTrack(idx) {
+    var t = tracks();
+    if (!t || idx < 0 || idx >= t.length) return;
+    t[idx].enabled = true;
+    for (var i = 0; i < t.length; i++) if (i !== idx && t[i].enabled) t[i].enabled = false;
+    updateAudioLine();
+  }
+
+  function updateAudioLine() {
+    var t = tracks();
+    var el = $('osdAudio');
+    if (!t || t.length < 2) { el.hidden = true; return; }
+    var c = currentTrack();
+    el.hidden = false;
+    el.textContent = 'Ton: ' + (c >= 0 ? trackLabel(t[c], c) : '–') + '  (' + (c + 1) + '/' + t.length + ')   ·   Gelb: Tonspur wechseln';
+  }
+
+  function loadPref() {
+    try { return window.localStorage.getItem(PREF_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  function savePref(code) {
+    try { window.localStorage.setItem(PREF_KEY, code); } catch (e) { /* ohne Speicher: nur fuer diese Datei */ }
+  }
+
+  // Zuletzt gewaehlte Sprache automatisch einstellen, wenn die Datei sie hat
+  function applyAudioPref() {
+    var t = tracks();
+    if (audioPrefDone || !t || t.length < 2) { updateAudioLine(); return; }
+    audioPrefDone = true;
+    var pref = loadPref();
+    var c = currentTrack();
+    if (pref && !(c >= 0 && langCode(t[c]) === pref)) {
+      for (var i = 0; i < t.length; i++) {
+        if (langCode(t[i]) === pref) { selectTrack(i); break; }
+      }
+    }
+    updateAudioLine();
+  }
+
+  function renderAudioMenu() {
+    var t = tracks();
+    var ul = $('audioList');
+    ul.textContent = '';
+    var c = currentTrack();
+    for (var i = 0; i < t.length; i++) {
+      var li = document.createElement('li');
+      li.textContent = trackLabel(t[i], i);
+      li.className = (i === audioMenu.focus ? 'focus' : '') + (i === c ? ' on' : '');
+      ul.appendChild(li);
+    }
+  }
+
+  function openAudioMenu() {
+    var t = tracks();
+    if (!t) return toast('Die Tonspurwahl wird hier nicht unterstützt');
+    if (t.length < 2) return toast('Diese Datei hat nur eine Tonspur');
+    audioMenu = { focus: Math.max(0, currentTrack()) };
+    renderAudioMenu();
+    $('audioMenu').hidden = false;
+    showOsd(true);
+  }
+
+  function closeAudioMenu() {
+    audioMenu = null;
+    $('audioMenu').hidden = true;
+    if (!video.paused) showOsd(false);
+  }
+
+  function audioMenuKey(code) {
+    var t = tracks();
+    if (!t) { closeAudioMenu(); return true; }
+    switch (code) {
+      case K.UP: audioMenu.focus = Math.max(0, audioMenu.focus - 1); renderAudioMenu(); break;
+      case K.DOWN: audioMenu.focus = Math.min(t.length - 1, audioMenu.focus + 1); renderAudioMenu(); break;
+      case K.ENTER:
+        var i = audioMenu.focus;
+        selectTrack(i);
+        if (langCode(t[i]) && langCode(t[i]) !== 'und') savePref(langCode(t[i]));
+        closeAudioMenu();
+        toast('Ton: ' + trackLabel(t[i], i));
+        break;
+      case K.YELLOW: case K.BACK: case K.BACKSPACE: case K.ESC: closeAudioMenu(); break;
+      default: return true;   // alles andere schlucken, solange das Menue offen ist
+    }
+    return true;
+  }
+
   var RESUME_TOLERANCE = 10;    // Sekunden
   var RESUME_TRIES = 4;
 
@@ -667,6 +803,8 @@
     lastReport = 0;
     resumeFix = null;
     clearTimeout(resumeTimer);
+    audioPrefDone = false;
+    $('osdAudio').hidden = true;
 
     $('osdName').textContent = item.name;
     $('osdGroup').textContent = state.share.name + ' · /' + state.path;
@@ -688,8 +826,9 @@
         resumeTo = 0;
       }
       updateOsd();
+      applyAudioPref();
     };
-    video.onplaying = function () { $('buffering').hidden = true; showOsd(false); updateOsd(); };
+    video.onplaying = function () { $('buffering').hidden = true; showOsd(false); updateOsd(); applyAudioPref(); };
     video.onwaiting = function () { $('buffering').hidden = false; };
     video.onseeked = function () {
       $('buffering').hidden = true;
@@ -713,6 +852,7 @@
   }
 
   function stopVideo() {
+    if (audioMenu) closeAudioMenu();
     resumeFix = null;
     clearTimeout(resumeTimer);
     video.onloadedmetadata = video.onplaying = video.onwaiting = video.onseeked = null;
@@ -802,6 +942,7 @@
       case K.UP: seekBy(60); break;
       case K.REW: seekBy(-30); break;
       case K.FF: seekBy(30); break;
+      case K.YELLOW: openAudioMenu(); break;
       case K.RED:
         try { video.currentTime = 0; } catch (e) { /* ignorieren */ }
         showOsd(false);
@@ -821,7 +962,7 @@
     var handled = true;
 
     if (state.screen === 'player') {
-      handled = playerKey(code);
+      handled = audioMenu ? audioMenuKey(code) : playerKey(code);
     } else if (state.screen === 'browse') {
       switch (code) {
         case K.UP: list.move(-1); break;
