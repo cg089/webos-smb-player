@@ -67,11 +67,15 @@ function connError(msg) {
 }
 
 var CREDIT_UNIT = 65536;
+var REQUEST_TIMEOUT = 25000;     // so lange darf der Server schweigen, waehrend Anfragen offen sind
+var PROBE_TIMEOUT = 4000;        // Lebenszeichen-Abfrage vor Wiederverwendung einer Leerlauf-Verbindung
+var PROBE_IDLE = 20000;
 var PROTO = bytes.fromArray([0xFE, 0x53, 0x4D, 0x42]);
 
 function Smb2Client(opts) {
   events.EventEmitter.call(this);
   this.opts = opts;
+  this.requestTimeout = opts.requestTimeout || REQUEST_TIMEOUT;
   this.socket = null;
   this.chunks = [];
   this.have = 0;
@@ -89,7 +93,9 @@ function Smb2Client(opts) {
   this.dead = false;
   this.ready = false;
   this.lastActivity = Date.now();
+  this.lastReceived = Date.now();
   this.keepAliveTimer = null;
+  this.watchTimer = null;
 }
 util.inherits(Smb2Client, events.EventEmitter);
 
@@ -237,11 +243,13 @@ Smb2Client.prototype._sessionSetup = function (blob, cb) {
 // ---------------------------------------------------------------- Senden / Empfangen
 
 // builder() -> { body }. allowStatus: Status-Fehler nicht automatisch melden.
-Smb2Client.prototype._request = function (cmd, builder, cb, allowStatus) {
+Smb2Client.prototype._request = function (cmd, builder, cb, allowStatus, timeout) {
   if (this.dead) return cb(connError());
-  var item = { cmd: cmd, builder: builder, cb: cb, allowStatus: !!allowStatus };
+  var item = { cmd: cmd, builder: builder, cb: cb, allowStatus: !!allowStatus, timeout: timeout || 0 };
   if (this.credits < 1) {
+    item.sentAt = Date.now();
     this.queue.push(item);
+    this._watch();
     return;
   }
   this._dispatch(item);
@@ -280,9 +288,11 @@ Smb2Client.prototype._dispatch = function (item) {
   frame[3] = msg.length & 0xFF;
   msg.copy(frame, 4);
 
+  item.sentAt = Date.now();
   this.pending[id] = item;
   this.pendingCount++;
-  this.lastActivity = Date.now();
+  this.lastActivity = item.sentAt;
+  this._watch();
   var self = this;
   try {
     this.socket.write(frame);
@@ -291,6 +301,46 @@ Smb2Client.prototype._dispatch = function (item) {
     this.pendingCount--;
     self._die(connError(e.message));
   }
+};
+
+// Wacht ueber offene Anfragen. Eine Verbindung kann still sterben (Server/VM angehalten, Router
+// vergisst die Verbindung im Standby): Dann kommt nie eine Antwort und auch kein Fehler. In dem Fall
+// wird die Verbindung verworfen, damit der Pool neu verbindet.
+Smb2Client.prototype._watch = function () {
+  var self = this;
+  if (this.watchTimer || this.dead) return;
+  this.watchTimer = setInterval(function () {
+    var now = Date.now();
+    var k, limit;
+    if (self.dead || (self.pendingCount === 0 && self.queue.length === 0)) {
+      clearInterval(self.watchTimer);
+      self.watchTimer = null;
+      return;
+    }
+    var open = self.queue.slice(0, 1);       // wartet auf Credits: darf auch nicht ewig dauern
+    for (k in self.pending) if (self.pending.hasOwnProperty(k)) open.push(self.pending[k]);
+    for (k = 0; k < open.length; k++) {
+      limit = open[k].timeout || self.requestTimeout;
+      if (now - Math.max(open[k].sentAt, self.lastReceived) > limit) {
+        return self._die(connError('Der Server ' + self.opts.host + ' antwortet nicht'));
+      }
+    }
+  }, 1000);
+};
+
+// Vor Wiederverwendung: lebt eine laenger ungenutzte Verbindung noch? cb(err)
+Smb2Client.prototype.probe = function (cb) {
+  if (this.dead) return cb(connError());
+  if (Date.now() - this.lastReceived < PROBE_IDLE) return cb(null);
+  this._echo(PROBE_TIMEOUT, cb);
+};
+
+Smb2Client.prototype._echo = function (timeout, cb) {
+  var b = bytes.alloc(4);
+  b.writeUInt16LE(4, 0);
+  this._request(CMD.ECHO, function () { return { body: b }; }, function (err) {
+    if (cb) cb(err && err.code === 'CONNECTION' ? err : null);
+  }, false, timeout);
 };
 
 Smb2Client.prototype._flushQueue = function () {
@@ -321,7 +371,7 @@ Smb2Client.prototype._peekLength = function () {
 Smb2Client.prototype._onData = function (data) {
   this.chunks.push(data);
   this.have += data.length;
-  this.lastActivity = Date.now();
+  this.lastActivity = this.lastReceived = Date.now();
   while (this.have >= 4 && !this.dead) {
     var len = this._peekLength();
     if (len < 0) return this._die(SmbError('PROTOCOL', 'Ungueltiges Netzwerkprotokoll'));
@@ -373,6 +423,7 @@ Smb2Client.prototype._die = function (err) {
   this.dead = true;
   this.ready = false;
   if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
+  if (this.watchTimer) { clearInterval(this.watchTimer); this.watchTimer = null; }
   var pend = this.pending;
   var q = this.queue;
   this.pending = {};
@@ -389,9 +440,7 @@ Smb2Client.prototype._startKeepAlive = function () {
   var self = this;
   this.keepAliveTimer = setInterval(function () {
     if (self.dead || Date.now() - self.lastActivity < 25000) return;
-    var b = bytes.alloc(4);
-    b.writeUInt16LE(4, 0);
-    self._request(CMD.ECHO, function () { return { body: b }; }, function () { /* Antwort egal */ });
+    if (self.pendingCount === 0) self._echo(PROBE_TIMEOUT * 2);   // bleibt die Antwort aus, wird die Verbindung verworfen
   }, 15000);
   if (this.keepAliveTimer.unref) this.keepAliveTimer.unref();
 };

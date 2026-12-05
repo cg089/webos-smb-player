@@ -14,7 +14,14 @@ function keyFor(share) {
 function connect(share, cb) {
   var key = keyFor(share);
   var e = entries[key];
-  if (e && e.client && e.client.ready && !e.client.dead) return cb(null, e.client);
+  if (e && e.client && e.client.ready && !e.client.dead) {
+    var old = e.client;
+    return old.probe(function (perr) {
+      if (!perr) return cb(null, old);
+      if (entries[key] === e) delete entries[key];
+      connect(share, cb);
+    });
+  }
   if (e && e.connecting) { e.waiting.push(cb); return; }
 
   e = entries[key] = { client: null, connecting: true, waiting: [cb] };
