@@ -277,6 +277,10 @@
       title.textContent = s.name;
       desc.textContent = (s.username ? 'Benutzer: ' + s.username : 'Gast (ohne Anmeldung)') +
         (s.subpath ? '\nStartordner: /' + s.subpath : '');
+    } else if (item.kind === 'up') {
+      chan.textContent = where;
+      title.textContent = '..';
+      desc.textContent = state.path ? 'Eine Ebene höher: /' + parentPath(state.path) : 'Zurück zur Freigabenliste';
     } else if (item.kind === 'dir') {
       chan.textContent = where;
       title.textContent = item.name;
@@ -384,7 +388,7 @@
     list.rows = compact ? COMPACT_ROWS : ROWS;
     $('list').className = 'vlist' + (compact ? ' cols' : '');
     list.setItems(items, focus);
-    $('empty').hidden = items.length > 0;
+    $('empty').hidden = items.length > (compact ? 1 : 0);
   }
 
   function goHome() {
@@ -418,11 +422,11 @@
     state.share = share;
     state.path = '';
     state.stack = [];
-    loadDir(0);
+    loadDir();
   }
 
   function dirItems(entries) {
-    var out = [];
+    var out = [{ kind: 'up', name: '..' }];   // ganz oben: eine Ebene zurueck
     var sid = state.share.id;
     for (var i = 0; i < entries.length; i++) {
       var e = entries[i];
@@ -462,8 +466,8 @@
     $('title').textContent = state.share.name;
     $('crumb').textContent = '/' + state.path;
     $('empty').textContent = 'Keine Ordner oder Videos in diesem Ordner.';
-    $('foot').textContent = 'OK Öffnen / Abspielen   ·   Rot Von vorn   ·   Grün Vergessen   ·   Zurück Zurück';
-    showList(items, focusIndex, true);
+    $('foot').textContent = 'OK Öffnen / Abspielen   ·   Rot Von vorn   ·   Grün Vergessen   ·   Zurück Ebene höher';
+    showList(items, focusIndex === null || focusIndex === undefined ? 1 : focusIndex, true);
 
     var pp = state.pendingPlay;
     state.pendingPlay = null;
@@ -491,9 +495,9 @@
     state.path = l.dir;
     state.stack = [];
     var depth = l.dir ? l.dir.split('/').length : 0;
-    for (var i = 0; i < depth; i++) state.stack.push(0);
+    for (var i = 0; i < depth; i++) state.stack.push(null);
     state.pendingPlay = { name: l.name, fromStart: !!fromStart };
-    loadDir(0);
+    loadDir();
   }
 
   function activate() {
@@ -503,10 +507,12 @@
       resumeLast(false);
     } else if (item.kind === 'share') {
       openShare(item.share);
+    } else if (item.kind === 'up') {
+      goBack();
     } else if (item.kind === 'dir') {
       state.stack.push(list.focus);
       state.path = joinPath(state.path, item.name);
-      loadDir(0);
+      loadDir();
     } else {
       play(list.focus, false);
     }
@@ -516,7 +522,7 @@
     if (state.mode === 'home' || !state.share) return exitApp();
     if (state.path === '') return goHome();
     state.path = parentPath(state.path);
-    loadDir(state.stack.length ? state.stack.pop() : 0);
+    loadDir(state.stack.length ? state.stack.pop() : null);
   }
 
   // ------------------------------------------------------------------ Wiedergabestand
